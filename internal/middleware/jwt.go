@@ -197,6 +197,7 @@ func JWTAuth(cfg *config.Config) gin.HandlerFunc {
 		}
 
 		// Set user info in context
+		c.Set("remember_session", claims.Remember)
 		c.Set("user_id", claims.UserID)
 		c.Set("email", claims.Email)
 		c.Set("role", claims.Role)
@@ -259,6 +260,7 @@ func OptionalJWTAuth(cfg *config.Config) gin.HandlerFunc {
 		}
 
 		// Set user info in context
+		c.Set("remember_session", claims.Remember)
 		c.Set("user_id", claims.UserID)
 		c.Set("email", claims.Email)
 		c.Set("role", claims.Role)

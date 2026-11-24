@@ -13,6 +13,7 @@ import (
 	"github.com/SchemaBio/Octopus/internal/config"
 	"github.com/SchemaBio/Octopus/internal/model"
 	"github.com/SchemaBio/Octopus/internal/repository"
+	"gorm.io/gorm"
 )
 
 // UserService handles user business logic
@@ -55,7 +56,7 @@ func newResetToken() (string, error) {
 }
 
 // Login authenticates user by email and returns tokens
-func (s *UserService) Login(email, password string) (*model.LoginResponse, error) {
+func (s *UserService) Login(email, password string, remember bool) (*model.LoginResponse, error) {
 	// Find user by email
 	user, err := s.repo.FindByEmail(email)
 	if err != nil {
@@ -75,7 +76,7 @@ func (s *UserService) Login(email, password string) (*model.LoginResponse, error
 	}
 
 	// Generate tokens
-	accessToken, refreshToken, expiresAt, err := s.jwtSvc.GenerateToken(user)
+	accessToken, refreshToken, expiresAt, err := s.jwtSvc.GenerateSessionTokens(user, remember)
 	if err != nil {
 		return nil, errors.New("failed to generate token")
 	}
@@ -129,7 +130,7 @@ func (s *UserService) Register(req *model.RegisterRequest) (*model.LoginResponse
 	}
 
 	// Generate tokens
-	accessToken, refreshToken, expiresAt, err := s.jwtSvc.GenerateToken(user)
+	accessToken, refreshToken, expiresAt, err := s.jwtSvc.GenerateSessionTokens(user, true)
 	if err != nil {
 		return nil, errors.New("failed to generate token")
 	}
@@ -195,12 +196,13 @@ func (s *UserService) RefreshToken(refreshToken string) (*model.RefreshResponse,
 		return nil, errors.New("invalid refresh token")
 	}
 
-	token, newRefreshToken, expiresAt, err := s.jwtSvc.GenerateToken(user)
+	token, newRefreshToken, expiresAt, err := s.jwtSvc.GenerateSessionTokens(user, claims.Remember)
 	if err != nil {
 		return nil, errors.New("failed to generate token")
 	}
 
 	return &model.RefreshResponse{
+		Remember:     claims.Remember,
 		AccessToken:  token,
 		RefreshToken: newRefreshToken,
 		ExpiresAt:    expiresAt,
@@ -396,18 +398,23 @@ func (s *UserService) RevokeUserTokens(id uint) error {
 	return s.repo.IncrementTokenVersion(id)
 }
 
+var ErrInactiveToken = errors.New("token is no longer current")
+
 // RevokeToken invalidates the session represented by a current access or refresh token.
 func (s *UserService) RevokeToken(token string) error {
 	claims, err := s.jwtSvc.ValidateToken(token)
 	if err != nil {
-		return err
+		return ErrInactiveToken
 	}
 	user, err := s.repo.FindByID(claims.UserID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrInactiveToken
+	}
 	if err != nil {
 		return err
 	}
 	if !tokenClaimsMatchUser(claims, user) {
-		return errors.New("token is no longer current")
+		return ErrInactiveToken
 	}
 	return s.repo.IncrementTokenVersion(user.ID)
 }

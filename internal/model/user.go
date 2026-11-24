@@ -101,6 +101,7 @@ type RefreshRequest struct {
 
 // RefreshResponse represents refresh token response
 type RefreshResponse struct {
+	Remember     bool   `json:"-"`
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"-"`
 	ExpiresAt    string `json:"expires_at"`

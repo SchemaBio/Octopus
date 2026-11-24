@@ -33,6 +33,7 @@ func NewJWTService(cfg *config.Config) *JWTService {
 
 // Claims represents JWT claims
 type Claims struct {
+	Remember     bool   `json:"remember,omitempty"`
 	UserID       uint   `json:"user_id"`
 	Email        string `json:"email"`
 	Role         string `json:"role"`
@@ -52,9 +53,14 @@ func EffectiveTokenVersion(version int) int {
 // GenerateToken generates a JWT token for a user
 // Returns: accessToken, refreshToken, expiresAt (RFC3339 string), error
 func (j *JWTService) GenerateToken(user *model.User) (string, string, string, error) {
+	return j.GenerateSessionTokens(user, false)
+}
+
+func (j *JWTService) GenerateSessionTokens(user *model.User, remember bool) (string, string, string, error) {
 	expiresAt := time.Now().Add(j.cfg.JWT.ExpireDuration)
 
 	claims := Claims{
+		Remember:     remember,
 		UserID:       user.ID,
 		Email:        user.Email,
 		Role:         string(user.SystemRole),
@@ -77,6 +83,7 @@ func (j *JWTService) GenerateToken(user *model.User) (string, string, string, er
 	// Generate refresh token (longer expiry)
 	refreshExpiresAt := time.Now().Add(j.cfg.JWT.RefreshDuration)
 	refreshClaims := Claims{
+		Remember:     remember,
 		UserID:       user.ID,
 		Email:        user.Email,
 		Role:         string(user.SystemRole),
@@ -153,6 +160,7 @@ func (j *JWTService) RefreshToken(refreshTokenString string) (string, string, st
 	// Generate new access token
 	expiresAt := time.Now().Add(j.cfg.JWT.ExpireDuration)
 	newClaims := Claims{
+		Remember:     claims.Remember,
 		UserID:       claims.UserID,
 		Email:        claims.Email,
 		Role:         claims.Role,
@@ -175,6 +183,7 @@ func (j *JWTService) RefreshToken(refreshTokenString string) (string, string, st
 	// Generate new refresh token
 	refreshExpiresAt := time.Now().Add(j.cfg.JWT.RefreshDuration)
 	refreshClaims := Claims{
+		Remember:     claims.Remember,
 		UserID:       claims.UserID,
 		Email:        claims.Email,
 		Role:         claims.Role,

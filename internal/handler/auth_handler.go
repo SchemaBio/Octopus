@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -33,7 +34,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	resp, err := h.userService.Login(req.Email, req.Password)
+	resp, err := h.userService.Login(req.Email, req.Password, req.Remember)
 	if err != nil {
 		ErrorUnauthorized(c, SanitizeAuthError(err))
 		return
@@ -91,7 +92,7 @@ func (h *AuthHandler) Refresh(c *gin.Context) {
 		return
 	}
 
-	service.SetTokenCookies(c, &h.cfg.JWT, resp.AccessToken, resp.RefreshToken, true)
+	service.SetTokenCookies(c, &h.cfg.JWT, resp.AccessToken, resp.RefreshToken, resp.Remember)
 	Success(c, resp)
 }
 
@@ -115,12 +116,13 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		ErrorInternal(c, "failed to refresh session")
 		return
 	}
-	accessToken, refreshToken, expiresAt, err := service.NewJWTService(h.cfg).GenerateToken(user)
+	remember := c.GetBool("remember_session")
+	accessToken, refreshToken, expiresAt, err := service.NewJWTService(h.cfg).GenerateSessionTokens(user, remember)
 	if err != nil {
 		ErrorInternal(c, "failed to refresh session")
 		return
 	}
-	service.SetTokenCookies(c, &h.cfg.JWT, accessToken, refreshToken, true)
+	service.SetTokenCookies(c, &h.cfg.JWT, accessToken, refreshToken, remember)
 	Success(c, gin.H{"expires_at": expiresAt})
 }
 
@@ -196,8 +198,13 @@ func (h *AuthHandler) DeleteMe(c *gin.Context) {
 // Logout handles user logout and invalidates the presented token when possible.
 func (h *AuthHandler) Logout(c *gin.Context) {
 	for _, token := range logoutTokens(c) {
-		if err := h.userService.RevokeToken(token); err == nil {
+		err := h.userService.RevokeToken(token)
+		if err == nil {
 			break
+		}
+		if !errors.Is(err, service.ErrInactiveToken) {
+			Error(c, http.StatusServiceUnavailable, "logout could not be confirmed")
+			return
 		}
 	}
 
