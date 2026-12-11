@@ -30,14 +30,15 @@ func TestHPOProductionBillingDefaultIsSaaSOnly(t *testing.T) {
 }
 
 func TestHPOProductionBillingLifecycle(t *testing.T) {
-	for _, scenario := range []string{"success", "provider_failure", "degraded", "cancelled", "billing_failure"} {
+	failures := map[string]int{"AI_PROVIDER_UNAVAILABLE": 503, "AI_PROVIDER_TIMEOUT": 504, "AI_OUTPUT_INVALID": 503}
+	for _, scenario := range []string{"success", "AI_PROVIDER_UNAVAILABLE", "AI_PROVIDER_TIMEOUT", "AI_OUTPUT_INVALID", "degraded", "cancelled", "billing_failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			started := make(chan struct{})
 			var once sync.Once
 			s, calls := integrationServiceWithHPO(t, func(w http.ResponseWriter, r *http.Request) {
-				if scenario == "provider_failure" {
-					w.WriteHeader(503)
-					_, _ = w.Write([]byte(`{"error":{"code":"provider_unavailable"}}`))
+				if status, failed := failures[scenario]; failed {
+					w.WriteHeader(status)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": scenario}})
 					return
 				}
 				if scenario == "cancelled" {
@@ -132,6 +133,12 @@ func TestHPOProductionBillingLifecycle(t *testing.T) {
 			current, err = s.Get("org:a", 1, request.ID)
 			if err != nil || !current.BillingDone {
 				t.Fatal("billing unfinished", current, err)
+			}
+			if _, failed := failures[scenario]; failed {
+				view, err := s.View(current)
+				if err != nil || view.Status != "failed" || view.ErrorCode != scenario || view.Result != nil || current.Billable {
+					t.Fatalf("unexpected HPO failure response: %+v err=%v", view, err)
+				}
 			}
 			s.process(ctx, current)
 			mu.Lock()

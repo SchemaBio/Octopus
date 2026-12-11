@@ -27,8 +27,9 @@ type Client struct {
 	HTTP           *http.Client
 }
 type UpstreamError struct {
-	Status int
-	Code   string
+	Status    int
+	Code      string
+	RequestID string
 }
 
 func (e *UpstreamError) Error() string { return "SepiLens: " + e.Code }
@@ -88,11 +89,16 @@ func (c *Client) call(ctx context.Context, method, path, key string, body any, o
 	if resp.StatusCode >= 400 {
 		var e struct {
 			Error struct {
-				Code string `json:"code"`
+				Code      string `json:"code"`
+				RequestID string `json:"request_id"`
 			}
 		}
 		_ = json.Unmarshal(raw, &e)
-		return resp.StatusCode, &UpstreamError{resp.StatusCode, e.Error.Code}
+		reqID := strings.TrimSpace(e.Error.RequestID)
+		if reqID == "" {
+			reqID = strings.TrimSpace(resp.Header.Get("X-Request-ID"))
+		}
+		return resp.StatusCode, &UpstreamError{Status: resp.StatusCode, Code: e.Error.Code, RequestID: reqID}
 	}
 	if out != nil {
 		if err = json.Unmarshal(raw, out); err != nil {

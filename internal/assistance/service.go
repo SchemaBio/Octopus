@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -635,12 +636,14 @@ func (s *Service) process(ctx context.Context, r Request) {
 			if r.Feature == "hpo" && current.CancelRequested {
 				_ = s.finish(r, "cancelled", "", nil, false)
 			} else if r.Feature == "hpo" && !errors.As(e, &upstream) {
+				log.Printf("ai assistance hpo transport failure request_id=%s error_code=upstream_outcome_unknown", r.ID)
 				_ = s.finish(r, "uncertain", "upstream_outcome_unknown", nil, false)
 			} else if errors.As(e, &upstream) {
 				state := "failed"
 				if upstream.Status == 409 && r.State == "submitting" {
 					state = "uncertain"
 				}
+				log.Printf("ai assistance upstream failure request_id=%s feature=%s status=%d error_code=%s upstream_request_id=%s", r.ID, r.Feature, upstream.Status, upstream.Code, upstream.RequestID)
 				_ = s.finish(r, state, upstream.Code, nil, false)
 			}
 			// Async submission transport errors retain submitting and reuse its key.
@@ -649,6 +652,7 @@ func (s *Service) process(ctx context.Context, r Request) {
 		if r.Feature == "hpo" {
 			result, bill, e := normalizeResult(r.Feature, stored.Model, raw, (r.Feature == "acmg" || r.Feature == "svcv4" || r.Feature == "cnv_gain" || r.Feature == "cnv_loss") && r.BillingEnabled)
 			if e != nil {
+				log.Printf("ai assistance hpo normalize failure request_id=%s error_code=invalid_result", r.ID)
 				_ = s.finish(r, "failed", "invalid_result", nil, false)
 			} else {
 				_ = s.finish(r, "completed", "", &result, bill)
@@ -708,6 +712,7 @@ func (s *Service) process(ctx context.Context, r Request) {
 		return
 	}
 	if code := evaluationFailureCode(raw); code != "" {
+		log.Printf("ai assistance evaluation failure request_id=%s feature=%s job_id=%s error_code=%s", r.ID, r.Feature, r.JobID, code)
 		_ = s.finish(r, "failed", code, nil, false)
 		return
 	}
