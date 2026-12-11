@@ -3,14 +3,14 @@
 # ---- Stage 1: Build ----
 FROM golang:1.25-alpine3.22 AS builder
 
-ENV GOPROXY=https://mirrors.tencent.com/go/,direct
-
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tencent.com/g' /etc/apk/repositories \
-    && apk add --no-cache ca-certificates git
+RUN --mount=type=bind,source=scripts/apk-install.sh,target=/tmp/apk-install.sh \
+    sh /tmp/apk-install.sh ca-certificates git
 
 WORKDIR /src
 
 COPY go.mod go.sum ./
+# The pipe separator also falls back on proxy timeouts and HTTP 5xx responses.
+ARG GOPROXY="https://proxy.golang.org|https://mirrors.tencent.com/go/|direct"
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
@@ -27,8 +27,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # ---- Stage 2: Runtime ----
 FROM alpine:3.22
 
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tencent.com/g' /etc/apk/repositories \
-    && apk add --no-cache ca-certificates tzdata wget
+RUN --mount=type=bind,source=scripts/apk-install.sh,target=/tmp/apk-install.sh \
+    sh /tmp/apk-install.sh ca-certificates tzdata wget
 
 ENV TZ=Asia/Shanghai
 ENV SERVER_PORT=8080 \
