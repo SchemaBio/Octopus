@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/SchemaBio/Octopus/internal/config"
@@ -42,7 +43,7 @@ func (h *SampleHandler) CreateSample(c *gin.Context) {
 	}
 
 	if sample == nil {
-		ErrorConflict(c, "internal_id already exists")
+		ErrorConflict(c, service.ErrSampleInternalIDExists.Error())
 		return
 	}
 
@@ -127,6 +128,10 @@ func (h *SampleHandler) UpdateSample(c *gin.Context) {
 	_ = existing
 
 	sample, err := h.svc.UpdateSample(c.Request.Context(), id, &req, taskActorFromContext(c))
+	if errors.Is(err, service.ErrSampleInternalIDExists) {
+		ErrorConflict(c, err.Error())
+		return
+	}
 	if err != nil {
 		ErrorNotFound(c, err.Error())
 		return

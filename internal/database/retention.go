@@ -35,6 +35,13 @@ func retentionScope(now time.Time, db *gorm.DB) {
 		db.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "EXISTS (SELECT 1 FROM tasks retention_parent WHERE (retention_parent.uuid=? OR retention_parent.id=?) AND retention_parent.deleted_at IS NULL AND retention_parent.expires_at>?)", Vars: []interface{}{clause.Column{Table: clause.CurrentTable, Name: field.DBName}, clause.Column{Table: clause.CurrentTable, Name: field.DBName}, now.UTC()}}}})
 		return
 	}
+	if table == "samples" {
+		// Match the partial indexes for scoped identifier lookups. The deadline
+		// still hides expired rows even before their IDs have been reclaimed.
+		db.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Expr{
+			SQL: "NOT ?", Vars: []interface{}{clause.Column{Table: clause.CurrentTable, Name: "internal_id_released"}},
+		}}})
+	}
 	db.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Gt{Column: clause.Column{Table: clause.CurrentTable, Name: "expires_at"}, Value: now.UTC()}}})
 }
 
@@ -80,6 +87,9 @@ func EnableSaaSRetention() error {
 				return err
 			}
 		}
+		if err := installSampleIDRetention(tx); err != nil {
+			return err
+		}
 		if err := installRetentionWriteFences(tx); err != nil {
 			return err
 		}
@@ -118,6 +128,59 @@ func EnableSaaSRetention() error {
 		}
 	}
 	return nil
+}
+
+// An index predicate cannot depend on the current time. Retire a conflicting
+// expired entry in the writer's transaction, keeping its UUID and data intact
+// for the cleanup worker. The unique indexes still arbitrate concurrent claims.
+func installSampleIDRetention(tx *gorm.DB) error {
+	change := tx.Exec("INSERT INTO research_schema_changes(id) VALUES ('sample-id-retention-v1') ON CONFLICT DO NOTHING")
+	if change.Error != nil {
+		return change.Error
+	}
+	if change.RowsAffected > 0 {
+		for _, statement := range []string{
+			"ALTER TABLE samples ADD COLUMN internal_id_released boolean NOT NULL DEFAULT false",
+			"DROP INDEX IF EXISTS idx_samples_org_internal_id",
+			"DROP INDEX IF EXISTS idx_samples_user_internal_id",
+			"CREATE UNIQUE INDEX idx_samples_org_internal_id ON samples (external_org_id, internal_id) WHERE external_org_id <> '' AND NOT internal_id_released",
+			"CREATE UNIQUE INDEX idx_samples_user_internal_id ON samples (created_by, internal_id) WHERE external_org_id = '' AND NOT internal_id_released",
+		} {
+			if err := tx.Exec(statement).Error; err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Exec(`CREATE OR REPLACE FUNCTION research_sample_id_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.expires_at <= clock_timestamp() THEN
+    NEW.internal_id_released := true;
+    RETURN NEW;
+  END IF;
+  NEW.internal_id_released := false;
+  IF TG_OP = 'UPDATE' AND (NEW.external_org_id, NEW.created_by, NEW.internal_id)
+      IS NOT DISTINCT FROM (OLD.external_org_id, OLD.created_by, OLD.internal_id) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.external_org_id <> '' THEN
+    UPDATE samples SET internal_id_released = true
+      WHERE external_org_id <> '' AND external_org_id = NEW.external_org_id AND internal_id = NEW.internal_id
+        AND NOT internal_id_released AND expires_at <= clock_timestamp();
+  ELSIF NEW.external_org_id = '' THEN
+    UPDATE samples SET internal_id_released = true
+      WHERE external_org_id = '' AND created_by = NEW.created_by AND internal_id = NEW.internal_id
+        AND NOT internal_id_released AND expires_at <= clock_timestamp();
+  END IF;
+  RETURN NEW;
+END $$`).Error; err != nil {
+		return err
+	}
+	if err := tx.Exec("DROP TRIGGER IF EXISTS research_sample_id_claim ON samples").Error; err != nil {
+		return err
+	}
+	return tx.Exec(`CREATE TRIGGER research_sample_id_claim
+		BEFORE INSERT OR UPDATE OF internal_id, external_org_id, created_by, internal_id_released ON samples
+		FOR EACH ROW EXECUTE FUNCTION research_sample_id_claim()`).Error
 }
 
 // Database fences cover importers/async writers as well as HTTP request handlers.

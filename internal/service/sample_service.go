@@ -12,9 +12,19 @@ import (
 	"github.com/SchemaBio/Octopus/internal/model"
 	"github.com/SchemaBio/Octopus/internal/repository"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+var ErrSampleInternalIDExists = errors.New("internal_id already exists")
+
+// Another writer may claim the ID after the scoped existence check.
+func isSampleInternalIDConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+		(pgErr.ConstraintName == "idx_samples_org_internal_id" || pgErr.ConstraintName == "idx_samples_user_internal_id")
+}
 
 // SampleService handles sample business logic
 type SampleService struct {
@@ -107,6 +117,9 @@ func (s *SampleService) CreateSample(ctx context.Context, req *model.SampleCreat
 	}
 	sample.ParentsMigrated = true
 	if err := s.repo.Create(sample); err != nil {
+		if isSampleInternalIDConflict(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 
@@ -257,7 +270,7 @@ func (s *SampleService) UpdateSample(ctx context.Context, id string, req *model.
 
 	if req.InternalID != "" {
 		if s.repo.ExistsByInternalIDInScope(req.InternalID, sample.ExternalOrgID, sample.CreatedBy, sample.ID, actor.SharedInstance) {
-			return nil, fmt.Errorf("internal_id already exists")
+			return nil, ErrSampleInternalIDExists
 		}
 		sample.InternalID = req.InternalID
 	}
@@ -298,6 +311,9 @@ func (s *SampleService) UpdateSample(ctx context.Context, id string, req *model.
 		return nil, err
 	}
 	if err := s.repo.Update(sample); err != nil {
+		if isSampleInternalIDConflict(err) {
+			return nil, ErrSampleInternalIDExists
+		}
 		return nil, err
 	}
 

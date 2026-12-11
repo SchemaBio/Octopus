@@ -32,6 +32,15 @@ func TestValidateResetIdentity(t *testing.T) {
 
 func organizationResetDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	db := saasDBBeforeRetention(t)
+	if err := database.EnableSaaSRetention(); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func saasDBBeforeRetention(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("ORG_RESET_TEST_DSN")
 	if dsn == "" {
 		t.Skip("requires isolated ORG_RESET_TEST_DSN")
@@ -65,9 +74,6 @@ func organizationResetDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	if err := MigrateExampleData(&config.Config{Edition: "saas"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.EnableSaaSRetention(); err != nil {
 		t.Fatal(err)
 	}
 	return db
