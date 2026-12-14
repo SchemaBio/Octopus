@@ -272,6 +272,25 @@ func (a *App) BuildDeps(ctx context.Context, cfg *config.Config, db *gorm.DB) (*
 	return deps, nil
 }
 
+// BuildMigrator constructs the canonical single-pass Migrator combining
+// Octopus core models with the plugin's PreMigrate, Models, and PostMigrate hooks.
+func (a *App) BuildMigrator() *database.Migrator {
+	migrator := &database.Migrator{
+		Models: coremodel.CoreModels(),
+	}
+	if a.plugin != nil {
+		migrator.PreHooks = append(migrator.PreHooks, a.plugin.PreMigrate)
+		migrator.Models = append(migrator.Models, a.plugin.Models()...)
+		migrator.PostHooks = append(migrator.PostHooks, a.plugin.PostMigrate)
+	}
+	return migrator
+}
+
+// RunMigrations executes the full migration pipeline (PreMigrate -> deduplicated AutoMigrate -> PostMigrate).
+func (a *App) RunMigrations(db *gorm.DB) error {
+	return a.BuildMigrator().Run(db)
+}
+
 // BuildRouter creates the Gin engine with standard middleware, /health, and plugin routes.
 func (a *App) BuildRouter(deps *CoreDeps) (*gin.Engine, error) {
 	if deps == nil || deps.Config == nil {
@@ -381,15 +400,7 @@ func (a *App) Run(args []string) error {
 		return err
 	}
 
-	migrator := &database.Migrator{
-		Models: coremodel.CoreModels(),
-	}
-	if a.plugin != nil {
-		migrator.PreHooks = append(migrator.PreHooks, a.plugin.PreMigrate)
-		migrator.Models = append(migrator.Models, a.plugin.Models()...)
-		migrator.PostHooks = append(migrator.PostHooks, a.plugin.PostMigrate)
-	}
-	if err := migrator.Run(db); err != nil {
+	if err := a.RunMigrations(db); err != nil {
 		return err
 	}
 

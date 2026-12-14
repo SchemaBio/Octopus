@@ -1,0 +1,16 @@
+.git
+.github
+.gocache
+.gotmp
+.cache
+.claude
+.codex*
+.agents
+.omo
+*.exe
+*.test
+*.out
+go.work
+go.work.sum
+output
+deploy

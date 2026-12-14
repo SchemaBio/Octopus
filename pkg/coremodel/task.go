@@ -162,7 +162,7 @@ type CVMSubmission struct {
 	LastError   string
 }
 
-func (CVMSubmission) TableName() string { return "cvm_submissions" }
+func (CVMSubmission) TableName() string { return "c_vm_submissions" }
 
 // CVMCancellation is the durable intent to cancel one execution attempt.
 type CVMCancellation struct {
@@ -175,7 +175,7 @@ type CVMCancellation struct {
 	LastError   string
 }
 
-func (CVMCancellation) TableName() string { return "cvm_cancellations" }
+func (CVMCancellation) TableName() string { return "c_vm_cancellations" }
 
 // ExecutionOutbox durably stores lifecycle events committed alongside Task saves.
 type ExecutionOutbox struct {

@@ -403,27 +403,17 @@ func (e *Engine) run(ctx context.Context, q Request, export bool) (response *Res
 	}
 
 	var winningOrdinals []int64
-	ordinal := int64(0)
 	for {
-		batch, readErr := scanReader.ReadBatch(1000)
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return nil, "", readErr
-		}
-		for _, row := range batch {
-			if err = ctx.Err(); err != nil {
-				return nil, "", err
+		_, readErr := scanReader.ScanBatch(1024, func(index int64, row map[string]interface{}) error {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
 			id := ""
 			if len(overlays) > 0 || q.RowID != "" || export {
-				id = RowID(q.DatasetID, q.ObjectHash, ordinal)
+				id = RowID(q.DatasetID, q.ObjectHash, index)
 			}
-			index := ordinal
-			ordinal++
 			if q.RowID != "" && id != q.RowID {
-				continue
+				return nil
 			}
 			o, hasOverlay := overlays[id]
 			var automatic map[string]interface{}
@@ -431,15 +421,10 @@ func (e *Engine) run(ctx context.Context, q Request, export bool) (response *Res
 				automatic = e.profile.ComputeAutomatic(q.Table, row)
 			}
 			pctx := ProjectionContext{Raw: row, Overlay: o.Payload, Automatic: automatic, Fields: fields, Table: q.Table}
-			match := true
 			for _, f := range q.Filters {
 				if !matches(e.projectField(f.Column, pctx), f) {
-					match = false
-					break
+					return nil
 				}
-			}
-			if !match {
-				continue
 			}
 			if search != "" {
 				found := false
@@ -458,30 +443,33 @@ func (e *Engine) run(ctx context.Context, q Request, export bool) (response *Res
 					}
 				}
 				if !found {
-					continue
+					return nil
 				}
 			}
 			response.Total++
 			if !export && q.Sort == "" {
 				if response.Total <= q.Offset {
-					continue
+					return nil
 				}
 				if useTwoPass {
 					if int64(len(winningOrdinals)) < q.Limit {
 						winningOrdinals = append(winningOrdinals, index)
 					}
-					continue
+					return nil
 				}
 				if int64(len(response.Items)) >= q.Limit {
-					continue
+					return nil
 				}
 			}
 
 			var entry sortEntry
-			if useTwoPass {
+			var ownedRow map[string]interface{}
+			if useTwoPass || export {
 				entry = sortEntry{Ordinal: index}
 			} else {
-				entry = sortEntry{Ordinal: index, Row: row}
+				// Only surviving rows on the single-pass full-row path need a retained map copy.
+				ownedRow = cloneRowMap(row)
+				entry = sortEntry{Ordinal: index, Row: ownedRow}
 			}
 			if q.Sort != "" {
 				entry.Key = makeKey(q.Sort, e.projectField(q.Sort, pctx), e.profile.IsNumeric)
@@ -496,7 +484,7 @@ func (e *Engine) run(ctx context.Context, q Request, export bool) (response *Res
 				for _, c := range extra {
 					v, handled, expErr := e.profile.ExportOverlayValue(c, pctx, o.raw)
 					if expErr != nil {
-						return nil, "", expErr
+						return expErr
 					}
 					if !handled {
 						v = e.projectField(c, pctx)
@@ -511,9 +499,9 @@ func (e *Engine) run(ctx context.Context, q Request, export bool) (response *Res
 				}
 				auto := automatic
 				if auto == nil {
-					auto = e.profile.ComputeAutomatic(q.Table, row)
+					auto = e.profile.ComputeAutomatic(q.Table, ownedRow)
 				}
-				e.profile.DecorateRow(row, q.Table, id, index, o, hasOverlay, auto)
+				e.profile.DecorateRow(ownedRow, q.Table, id, index, o, hasOverlay, auto)
 			}
 
 			if q.Sort != "" {
@@ -521,22 +509,29 @@ func (e *Engine) run(ctx context.Context, q Request, export bool) (response *Res
 					top.add(entry)
 					if top.bytes > 4<<20 {
 						for _, kept := range top.rows {
-							if err = sorter.add(kept); err != nil {
-								return nil, "", err
+							if addErr := sorter.add(kept); addErr != nil {
+								return addErr
 							}
 						}
 						top = nil
 					}
-				} else if err = sorter.add(entry); err != nil {
-					return nil, "", err
+				} else if addErr := sorter.add(entry); addErr != nil {
+					return addErr
 				}
 			} else if export {
-				if err = writer.WriteRaw(entry.CSV); err != nil {
-					return nil, "", err
+				if writeErr := writer.WriteRaw(entry.CSV); writeErr != nil {
+					return writeErr
 				}
 			} else if response.Total > q.Offset && int64(len(response.Items)) < q.Limit {
-				response.Items = append(response.Items, row)
+				response.Items = append(response.Items, ownedRow)
 			}
+			return nil
+		})
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, "", readErr
 		}
 	}
 

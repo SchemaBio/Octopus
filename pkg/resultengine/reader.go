@@ -94,6 +94,7 @@ type Reader struct {
 	fallback   parquet.Rows
 	useRowsAPI bool
 	closed     bool
+	scratch    map[string]interface{}
 }
 
 // Open validates footer bounds and opens a Parquet file inside root.
@@ -475,6 +476,121 @@ func (r *Reader) ReadBatch(limit int) (rows []map[string]interface{}, err error)
 		return nil, fmt.Errorf("parquet row count mismatch")
 	}
 	return rows, nil
+}
+
+// ScanBatch streams up to limit rows into visit reusing a single scratch map per
+// Reader so filtered scans, 2-pass queries, and CSV exports incur zero per-row
+// map allocations. Callers must NOT retain the row map beyond visit without cloning.
+func (r *Reader) ScanBatch(limit int, visit func(ordinal int64, row map[string]interface{}) error) (scanned int, err error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	if r.ordinal >= r.numRows {
+		return 0, io.EOF
+	}
+	if left := r.numRows - r.ordinal; int64(limit) > left {
+		limit = int(left)
+	}
+	defer func() {
+		if panicValue := recover(); panicValue != nil {
+			err = fmt.Errorf("invalid parquet page: %v", panicValue)
+		}
+	}()
+
+	if r.scratch == nil {
+		capHint := len(r.projSpecs)
+		if capHint < 4 {
+			capHint = 4
+		}
+		r.scratch = make(map[string]interface{}, capHint)
+	}
+
+	for scanned < limit {
+		if err = r.ctx.Err(); err != nil {
+			return scanned, err
+		}
+		for r.rgIdx < len(r.rowGroups) && r.rgLocalRow >= r.rowGroups[r.rgIdx].NumRows() {
+			r.closeRowGroup()
+			r.rgIdx++
+			r.rgLocalRow = 0
+		}
+		if r.rgIdx >= len(r.rowGroups) {
+			if scanned == 0 {
+				return 0, fmt.Errorf("parquet row count mismatch")
+			}
+			break
+		}
+		rgRem := int(r.rowGroups[r.rgIdx].NumRows() - r.rgLocalRow)
+		need := limit - scanned
+		if need > rgRem {
+			need = rgRem
+		}
+		if len(r.projSpecs) == 0 {
+			for i := 0; i < need; i++ {
+				clear(r.scratch)
+				ord := r.ordinal
+				r.rgLocalRow++
+				r.ordinal++
+				scanned++
+				if err = visit(ord, r.scratch); err != nil {
+					return scanned, err
+				}
+			}
+			continue
+		}
+		if r.cursors == nil && r.fallback == nil {
+			if err = r.openRowGroup(r.rgIdx); err != nil {
+				return scanned, err
+			}
+		}
+		if r.useRowsAPI {
+			chunkRows, readErr := r.readRowsFallback(need)
+			if readErr != nil {
+				return scanned, readErr
+			}
+			for _, row := range chunkRows {
+				ord := r.ordinal
+				r.rgLocalRow++
+				r.ordinal++
+				scanned++
+				if err = visit(ord, row); err != nil {
+					return scanned, err
+				}
+			}
+			continue
+		}
+
+		// Columnar batch read: fill each projected column's Value buffer once, then
+		// populate r.scratch per row without allocating any map[string]interface{}.
+		for _, cur := range r.cursors {
+			if err = r.readColumnValues(cur, need); err != nil {
+				return scanned, err
+			}
+		}
+		hasRemap := r.remapper != nil
+		for i := 0; i < need; i++ {
+			if hasRemap {
+				clear(r.scratch)
+			}
+			for _, cur := range r.cursors {
+				r.scratch[cur.spec.name] = decodeParquetValue(cur.buf[i])
+			}
+			if hasRemap {
+				r.remapper(r.scratch)
+			}
+			ord := r.ordinal
+			r.rgLocalRow++
+			r.ordinal++
+			scanned++
+			if err = visit(ord, r.scratch); err != nil {
+				return scanned, err
+			}
+		}
+	}
+	if scanned != limit {
+		return scanned, fmt.Errorf("parquet row count mismatch")
+	}
+	return scanned, nil
 }
 
 func (r *Reader) readFromCurrentRowGroup(count int) ([]map[string]interface{}, error) {

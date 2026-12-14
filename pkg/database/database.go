@@ -37,6 +37,10 @@ type Migrator struct {
 }
 
 // Run executes all registered hooks and AutoMigrate steps against db.
+// Duplicate models targeting the same SQL table are deduplicated with the last
+// registration taking precedence so domain plugins extending a core table (for
+// example adding a product column to tasks) migrate that table once with a
+// single authoritative GORM model.
 func (m *Migrator) Run(db *gorm.DB) error {
 	if db == nil {
 		return fmt.Errorf("database not initialized")
@@ -49,8 +53,12 @@ func (m *Migrator) Run(db *gorm.DB) error {
 			return err
 		}
 	}
-	if len(m.Models) > 0 {
-		if err := db.AutoMigrate(m.Models...); err != nil {
+	models, err := DeduplicateModels(db, m.Models)
+	if err != nil {
+		return fmt.Errorf("failed to resolve migration models: %w", err)
+	}
+	if len(models) > 0 {
+		if err := db.AutoMigrate(models...); err != nil {
 			return fmt.Errorf("failed to auto migrate: %w", err)
 		}
 	}
@@ -63,6 +71,35 @@ func (m *Migrator) Run(db *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// DeduplicateModels resolves GORM table names for models and keeps only the
+// last registration for each table while preserving first-seen table order.
+func DeduplicateModels(db *gorm.DB, models []interface{}) ([]interface{}, error) {
+	if len(models) == 0 {
+		return nil, nil
+	}
+	order := make([]string, 0, len(models))
+	byTable := make(map[string]interface{}, len(models))
+	for _, item := range models {
+		if item == nil {
+			continue
+		}
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(item); err != nil {
+			return nil, err
+		}
+		table := stmt.Schema.Table
+		if _, exists := byTable[table]; !exists {
+			order = append(order, table)
+		}
+		byTable[table] = item
+	}
+	out := make([]interface{}, 0, len(order))
+	for _, table := range order {
+		out = append(out, byTable[table])
+	}
+	return out, nil
 }
 
 // TenantIDForIdentity returns the canonical server-derived tenant scope key.

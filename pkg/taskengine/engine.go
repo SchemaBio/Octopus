@@ -146,6 +146,17 @@ func (e *Engine) Overlay() *overlay.Client     { return e.overlay }
 func (e *Engine) Sepiida() *sepiida.Client     { return e.sepiida }
 func (e *Engine) Product() string              { return e.hooks.Product() }
 
+// WithDB returns a shallow clone of Engine bound to db while sharing its queue,
+// process registry, overlay/sepiida clients, and domain hooks.
+func (e *Engine) WithDB(db *gorm.DB) *Engine {
+	if e == nil {
+		return nil
+	}
+	clone := *e
+	clone.db = db
+	return &clone
+}
+
 // AdmitTask checks Cuttlefish/Squid overlay admission with product stamping.
 func (e *Engine) AdmitTask(ctx context.Context, action string, actor overlay.Actor, task *coremodel.Task) error {
 	if e.overlay == nil {

@@ -28,6 +28,11 @@ func NewTracker() *Tracker {
 
 var defaultTracker = NewTracker()
 
+// DefaultTracker returns the process-wide default retention tracker.
+func DefaultTracker() *Tracker {
+	return defaultTracker
+}
+
 // Track registers in-process work against the default tracker.
 func Track(ctx context.Context, task string) (context.Context, func()) {
 	return defaultTracker.Track(ctx, task)

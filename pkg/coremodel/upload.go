@@ -99,29 +99,28 @@ func (UploadFile) TableName() string { return "upload_files" }
 type UploadMultipartSession struct {
 	ID          uint       `json:"-" gorm:"primaryKey"`
 	UUID        string     `json:"id" gorm:"uniqueIndex;size:36;not null"`
-	FileID      uint       `json:"-" gorm:"index;not null"`
 	FileUUID    string     `json:"file_id" gorm:"size:36;index;not null"`
 	JobUUID     string     `json:"job_id" gorm:"size:36;index;not null"`
-	UploadID    string     `json:"-" gorm:"size:255;not null"`
 	StorageKey  string     `json:"-" gorm:"size:1000;not null"`
-	FileSize    int64      `json:"file_size" gorm:"not null"`
+	UploadID    string     `json:"-" gorm:"size:500;not null"`
 	PartSize    int64      `json:"part_size" gorm:"not null"`
-	TotalParts  int        `json:"total_parts" gorm:"not null"`
-	Status      string     `json:"status" gorm:"size:20;index;not null;default:active"`
-	CompletedAt *time.Time `json:"completed_at,omitempty" gorm:"type:timestamptz"`
+	FileSize    int64      `json:"file_size" gorm:"not null"`
+	Status      string     `json:"status" gorm:"size:20;not null;default:active;index"`
 	CreatedAt   time.Time  `json:"created_at" gorm:"type:timestamptz"`
 	UpdatedAt   time.Time  `json:"updated_at" gorm:"type:timestamptz"`
+	CompletedAt *time.Time `json:"completed_at,omitempty" gorm:"type:timestamptz"`
 }
 
 func (UploadMultipartSession) TableName() string { return "upload_multipart_sessions" }
 
 type UploadMultipartPart struct {
-	ID         uint      `json:"-" gorm:"primaryKey"`
-	SessionID  uint      `json:"-" gorm:"uniqueIndex:idx_multipart_session_part;not null"`
-	PartNumber int       `json:"part_number" gorm:"uniqueIndex:idx_multipart_session_part;not null"`
-	ETag       string    `json:"etag" gorm:"size:255;not null"`
-	Size       int64     `json:"size" gorm:"not null"`
-	CreatedAt  time.Time `json:"created_at" gorm:"type:timestamptz"`
+	ID          uint      `json:"-" gorm:"primaryKey"`
+	SessionUUID string    `json:"session_id" gorm:"size:36;uniqueIndex:upload_multipart_part;not null"`
+	PartNumber  int       `json:"part_number" gorm:"uniqueIndex:upload_multipart_part;not null"`
+	ETag        string    `json:"etag" gorm:"size:500;not null"`
+	Size        int64     `json:"size" gorm:"not null"`
+	CreatedAt   time.Time `json:"created_at" gorm:"type:timestamptz"`
+	UpdatedAt   time.Time `json:"updated_at" gorm:"type:timestamptz"`
 }
 
 func (UploadMultipartPart) TableName() string { return "upload_multipart_parts" }
@@ -163,12 +162,11 @@ type DataAsset struct {
 func (DataAsset) TableName() string { return "data_assets" }
 
 type TaskDataAsset struct {
-	ID         uint      `gorm:"primaryKey"`
-	TaskUUID   string    `gorm:"size:36;index;not null"`
-	AssetID    uint      `gorm:"index;not null"`
-	AssetUUID  string    `gorm:"size:36;index;not null"`
-	Role       string    `gorm:"size:50;not null"`
-	CreatedAt  time.Time `gorm:"type:timestamptz"`
+	ID         uint   `json:"-" gorm:"primaryKey"`
+	TaskUUID   string `json:"-" gorm:"size:36;index;uniqueIndex:idx_task_asset_role;not null"`
+	AssetID    uint   `json:"-" gorm:"index;not null"`
+	InputRole  string `json:"-" gorm:"size:40;uniqueIndex:idx_task_asset_role;not null"`
+	InputIndex int    `json:"-" gorm:"uniqueIndex:idx_task_asset_role;not null"`
 }
 
 func (TaskDataAsset) TableName() string { return "task_data_assets" }
