@@ -133,9 +133,13 @@ const (
 // NewHTTPServer builds an HTTP server configured with Slowloris protection and
 // per-route timeout middleware that leaves large upload/download paths unbounded.
 func NewHTTPServer(addr string, handler http.Handler) *http.Server {
+	return newRawHTTPServer(addr, middleware.TimeoutExceptLongRunning(handler, DefaultRequestTimeout))
+}
+
+func newRawHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           middleware.TimeoutExceptLongRunning(handler, DefaultRequestTimeout),
+		Handler:           handler,
 		ReadHeaderTimeout: DefaultReadHeaderTimeout,
 		IdleTimeout:       DefaultIdleTimeout,
 		MaxHeaderBytes:    DefaultMaxHeaderBytes,
@@ -339,6 +343,18 @@ func (a *App) BuildRouter(deps *CoreDeps) (*gin.Engine, error) {
 	return r, nil
 }
 
+// BuildHTTPHandler constructs the root HTTP handler: Gin API routes wrapped
+// with request-timeout protection, optionally fronted by the single-port web
+// upstream reverse proxy when cfg.Server.WebUpstreamURL is configured.
+func (a *App) BuildHTTPHandler(deps *CoreDeps) (http.Handler, error) {
+	router, err := a.BuildRouter(deps)
+	if err != nil {
+		return nil, err
+	}
+	apiHandler := middleware.TimeoutExceptLongRunning(router, DefaultRequestTimeout)
+	return WrapWebUpstream(apiHandler, deps.Config.Server.WebUpstreamURL)
+}
+
 // Run executes CLI subcommands if args[1] matches a registered command, or runs
 // the full HTTP server lifecycle with migrations, workers, and graceful shutdown.
 func (a *App) Run(args []string) error {
@@ -438,12 +454,12 @@ func (a *App) Run(args []string) error {
 		waitFns = append(waitFns, pluginWaits...)
 	}
 
-	router, err := a.BuildRouter(deps)
+	handler, err := a.BuildHTTPHandler(deps)
 	if err != nil {
 		return err
 	}
 
-	srv := NewHTTPServer(":"+cfg.Server.Port, router)
+	srv := newRawHTTPServer(":"+cfg.Server.Port, handler)
 	listener, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		for _, wait := range waitFns {
@@ -453,7 +469,11 @@ func (a *App) Run(args []string) error {
 		}
 		return fmt.Errorf("failed to listen on %s: %w", srv.Addr, err)
 	}
-	fmt.Printf("Starting %s server (product=%s) on port %s...\n", a.serviceName(), cfg.Product, cfg.Server.Port)
+	if cfg.Server.WebUpstreamURL != "" {
+		fmt.Printf("Starting %s server (product=%s) on port %s (web upstream: %s)...\n", a.serviceName(), cfg.Product, cfg.Server.Port, cfg.Server.WebUpstreamURL)
+	} else {
+		fmt.Printf("Starting %s server (product=%s) on port %s...\n", a.serviceName(), cfg.Product, cfg.Server.Port)
+	}
 	serveErr := ServeHTTPServer(ctx, srv, listener)
 	for _, wait := range waitFns {
 		if wait != nil {

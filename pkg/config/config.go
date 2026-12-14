@@ -39,6 +39,7 @@ type ServerConfig struct {
 	Mode           string
 	AllowedOrigins string   // comma-separated CORS allowed origins
 	TrustedProxies []string // explicit IP/CIDR list allowed to supply forwarded client IPs
+	WebUpstreamURL string   // optional internal web frontend URL (e.g. http://127.0.0.1:3001) for single-port unified serving
 }
 
 type DatabaseConfig struct {
@@ -261,6 +262,7 @@ func Load(opts ...Defaults) *Config {
 			Mode:           GetEnv("GIN_MODE", "debug"),
 			AllowedOrigins: GetEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:3001,http://localhost:3002"),
 			TrustedProxies: SplitComma(GetEnv("TRUSTED_PROXIES", "")),
+			WebUpstreamURL: strings.TrimSpace(GetEnv("WEB_UPSTREAM_URL", "")),
 		},
 		Database: DatabaseConfig{
 			Driver: GetEnv("DB_DRIVER", "postgres"),
