@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/SchemaBio/Octopus/pkg/ai/ssrf"
 )
 
 // Message represents a chat completion role/content turn.
@@ -253,11 +255,7 @@ func ValidatePublicHTTPSEndpointWithResolver(rawURL string, lookup func(string) 
 }
 
 func isPublicIP(ip net.IP) bool {
-	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() ||
-		ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return false
-	}
-	return true
+	return ip != nil && !ssrf.IsRestrictedIP(ip)
 }
 
 func llmHTTPClient(allowPrivate bool) *http.Client {

@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SchemaBio/Octopus/pkg/ai/evidence"
+	airuntime "github.com/SchemaBio/Octopus/pkg/ai/runtime"
 	"github.com/SchemaBio/Octopus/pkg/auth"
 	"github.com/SchemaBio/Octopus/pkg/config"
 	"github.com/SchemaBio/Octopus/pkg/coremodel"
@@ -69,6 +72,7 @@ type CoreDeps struct {
 	RetentionTracker       *retention.Tracker
 	ResultEngine           *resultengine.Engine
 	TaskEngine             *taskengine.Engine
+	AI                     *airuntime.Runtime
 	JWT                    *auth.JWTService
 	Permissions            *auth.PermissionSet
 	Users                  *users.Service
@@ -109,6 +113,12 @@ type Plugin interface {
 
 // BasePlugin provides no-op defaults so products only override what they need.
 type BasePlugin struct{}
+
+// AIPlugin is an optional interface implemented by products that register domain
+// AI engines, retrievers, or billing usage reporters on Octopus's embedded AI Runtime.
+type AIPlugin interface {
+	ConfigureAI(rt *airuntime.Runtime, deps *CoreDeps) error
+}
 
 func (BasePlugin) ConfigDefaults() config.Defaults                               { return config.Defaults{} }
 func (BasePlugin) Permissions() []string                                         { return nil }
@@ -273,6 +283,46 @@ func (a *App) BuildDeps(ctx context.Context, cfg *config.Config, db *gorm.DB) (*
 		}
 	}
 	deps.TaskEngine = taskengine.NewEngine(db, cfg, ovClient, sepClient, hooks)
+
+	aiPlugin, hasAIPlugin := a.plugin.(AIPlugin)
+	if cfg.AI.Enabled || (hasAIPlugin && strings.TrimSpace(cfg.AI.MasterKey) != "") {
+		policies := map[string]evidence.SourcePolicy{}
+		if cfg.AI.SourcePoliciesJSON != "" {
+			if err := json.Unmarshal([]byte(cfg.AI.SourcePoliciesJSON), &policies); err != nil {
+				return nil, fmt.Errorf("invalid AI source policies: %w", err)
+			}
+		}
+		aiOpts := []airuntime.Option{}
+		if db != nil {
+			aiOpts = append(aiOpts, airuntime.WithGORMDB(db))
+		}
+		rt, err := airuntime.New(airuntime.Config{
+			Enabled:               cfg.AI.Enabled,
+			AIOnly:                cfg.AI.AIOnly,
+			AllowPrivateEndpoints: cfg.AI.AllowPrivateEndpoints,
+			AllowUnapprovedAI:     cfg.AI.AllowUnapprovedAI,
+			RequireRuleApproval:   cfg.AI.RequireRuleApproval,
+			AllowFakeIPRetrieval:  cfg.AI.AllowFakeIPRetrieval,
+			Simulation:            cfg.AI.Simulation,
+			RetentionDays:         cfg.AI.RetentionDays,
+			Workers:               cfg.AI.Workers,
+			MaxEvidenceBytes:      cfg.AI.MaxEvidenceBytes,
+			MasterKey:             cfg.AI.MasterKey,
+			StoreDriver:           cfg.AI.StoreDriver,
+			SQLitePath:            cfg.AI.SQLitePath,
+			ApprovalPublicKey:     cfg.AI.ApprovalPublicKey,
+			SourcePolicies:        policies,
+		}, aiOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("initialize AI runtime: %w", err)
+		}
+		deps.AI = rt
+		if hasAIPlugin {
+			if err := aiPlugin.ConfigureAI(rt, deps); err != nil {
+				return nil, fmt.Errorf("configure plugin AI engines: %w", err)
+			}
+		}
+	}
 	return deps, nil
 }
 
@@ -446,6 +496,12 @@ func (a *App) Run(args []string) error {
 	}
 
 	var waitFns []func()
+	if deps.AI != nil {
+		if err := deps.AI.Start(ctx); err != nil {
+			return fmt.Errorf("start AI runtime: %w", err)
+		}
+		waitFns = append(waitFns, deps.AI.Close)
+	}
 	if a.plugin != nil {
 		pluginWaits, err := a.plugin.StartWorkers(ctx, deps)
 		if err != nil {

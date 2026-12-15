@@ -5,15 +5,24 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
+	airuntime "github.com/SchemaBio/Octopus/pkg/ai/runtime"
+	"github.com/SchemaBio/Octopus/pkg/ai/secure"
 	"github.com/SchemaBio/Octopus/pkg/config"
 	"github.com/gin-gonic/gin"
 )
 
 type sampleSomaticPlugin struct {
 	BasePlugin
-	cliCalled bool
+	cliCalled    bool
+	aiConfigured bool
+}
+
+func (p *sampleSomaticPlugin) ConfigureAI(rt *airuntime.Runtime, _ *CoreDeps) error {
+	p.aiConfigured = rt != nil
+	return nil
 }
 
 func (p *sampleSomaticPlugin) Name() string    { return "zhiji" }
@@ -165,4 +174,32 @@ func TestWrapWebUpstreamValidation(t *testing.T) {
 			t.Fatalf("expected validation error for WEB_UPSTREAM_URL=%q", bad)
 		}
 	}
+}
+
+func TestAppAIPluginWiring(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	key, err := secure.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey failed: %v", err)
+	}
+	plugin := &sampleSomaticPlugin{}
+	application := New(plugin)
+	cfg := config.Load(config.Defaults{Product: "somatic"})
+	cfg.Server.Mode = gin.TestMode
+	cfg.AI.Enabled = true
+	cfg.AI.MasterKey = key
+	cfg.AI.StoreDriver = "sqlite"
+	cfg.AI.SQLitePath = filepath.Join(t.TempDir(), "app-ai.db")
+
+	deps, err := application.BuildDeps(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("BuildDeps with AI enabled failed: %v", err)
+	}
+	if deps.AI == nil || !plugin.aiConfigured {
+		t.Fatalf("expected AI runtime to be wired and ConfigureAI invoked: ai=%v configured=%v", deps.AI != nil, plugin.aiConfigured)
+	}
+	if err := deps.AI.Start(context.Background()); err != nil {
+		t.Fatalf("AI runtime Start failed: %v", err)
+	}
+	defer deps.AI.Close()
 }

@@ -29,6 +29,7 @@ type Config struct {
 	ExternalAuth                  ExternalAuthConfig
 	Overlay                       OverlayConfig
 	LLM                           LLMConfig
+	AI                            AIConfig
 	Storage                       StorageConfig
 	Report                        ReportConfig
 	IGV                           IGVConfig
@@ -123,6 +124,25 @@ type LLMConfig struct {
 	Enabled           bool
 	AllowedModels     []string
 	ProxyMaxBodyBytes int64
+}
+
+// AIConfig configures the embedded Octopus AI Native Runtime (migrated from SepiLens).
+type AIConfig struct {
+	Enabled               bool
+	AIOnly                bool
+	AllowPrivateEndpoints bool
+	AllowUnapprovedAI     bool
+	RequireRuleApproval   bool
+	AllowFakeIPRetrieval  bool
+	Simulation            bool
+	RetentionDays         int
+	Workers               int
+	MaxEvidenceBytes      int64
+	MasterKey             string
+	StoreDriver           string // "postgres" (default) | "sqlite"
+	SQLitePath            string
+	ApprovalPublicKey     string
+	SourcePoliciesJSON    string
 }
 
 type StorageConfig struct {
@@ -338,6 +358,7 @@ func Load(opts ...Defaults) *Config {
 			AllowedModels:     loadAllowedModels(GetEnv("LLM_MODEL", "gpt-4o")),
 			ProxyMaxBodyBytes: int64(ParseIntEnv("LLM_PROXY_MAX_BODY_MB", 2)) << 20,
 		},
+		AI: loadAIConfig(),
 		Storage: StorageConfig{
 			DownloadProtectionEnabled:     GetEnv("DOWNLOAD_PROTECTION_ENABLED", "false") == "true",
 			DownloadCLSRegion:             GetEnv("DOWNLOAD_CLS_REGION", ""),
@@ -539,3 +560,54 @@ func LoadAllowedModels(model string) []string {
 }
 
 func loadAllowedModels(model string) []string { return LoadAllowedModels(model) }
+
+func loadAIConfig() AIConfig {
+	aiMode := strings.ToLower(strings.TrimSpace(FirstNonEmptyEnv("AI_MODE", "SEPILENS_AI_MODE")))
+	enabled := GetEnv("AI_ENABLED", "") == "true" || aiMode == "enabled"
+	requireApproval := true
+	if raw := strings.ToLower(strings.TrimSpace(FirstNonEmptyEnv("AI_REQUIRE_RULE_APPROVAL", "SEPILENS_REQUIRE_RULE_APPROVAL"))); raw == "false" {
+		requireApproval = false
+	}
+	masterKey := strings.TrimSpace(GetEnvOrFile("AI_MASTER_KEY", ""))
+	if masterKey == "" {
+		masterKey = strings.TrimSpace(GetEnvOrFile("AI_ASSISTANCE_MASTER_KEY", ""))
+	}
+	if masterKey == "" {
+		masterKey = strings.TrimSpace(GetEnvOrFile("SEPILENS_MASTER_KEY", ""))
+	}
+	driver := strings.ToLower(strings.TrimSpace(GetEnv("AI_STORE_DRIVER", "postgres")))
+	if driver == "" {
+		driver = "postgres"
+	}
+	maxBytes := int64(8 << 20)
+	if raw := strings.TrimSpace(FirstNonEmptyEnv("AI_MAX_EVIDENCE_BYTES", "SEPILENS_MAX_EVIDENCE_BYTES")); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 1024 && parsed <= 64<<20 {
+			maxBytes = parsed
+		}
+	}
+	retentionDays := ParseIntEnv("AI_RETENTION_DAYS", ParseIntEnv("SEPILENS_RETENTION_DAYS", 90))
+	if retentionDays < 1 {
+		retentionDays = 90
+	}
+	workers := ParseIntEnv("AI_WORKERS", 2)
+	if workers < 1 {
+		workers = 2
+	}
+	return AIConfig{
+		Enabled:               enabled,
+		AIOnly:                strings.EqualFold(FirstNonEmptyEnv("AI_ONLY", "SEPILENS_AI_ONLY"), "true"),
+		AllowPrivateEndpoints: strings.EqualFold(FirstNonEmptyEnv("AI_ALLOW_PRIVATE_ENDPOINTS", "AI_ASSISTANCE_ALLOW_PRIVATE_ENDPOINTS", "SEPILENS_ALLOW_PRIVATE_ENDPOINTS"), "true"),
+		AllowUnapprovedAI:     !requireApproval,
+		RequireRuleApproval:   requireApproval,
+		AllowFakeIPRetrieval:  strings.EqualFold(FirstNonEmptyEnv("AI_RETRIEVAL_ALLOW_FAKE_IP", "SEPILENS_RETRIEVAL_ALLOW_FAKE_IP"), "true"),
+		Simulation:            strings.EqualFold(FirstNonEmptyEnv("AI_SIMULATION", "SEPILENS_SIMULATION"), "true"),
+		RetentionDays:         retentionDays,
+		Workers:               workers,
+		MaxEvidenceBytes:      maxBytes,
+		MasterKey:             masterKey,
+		StoreDriver:           driver,
+		SQLitePath:            strings.TrimSpace(FirstNonEmptyEnv("AI_SQLITE_PATH", "SEPILENS_DB_PATH")),
+		ApprovalPublicKey:     strings.TrimSpace(FirstNonEmptyEnv("AI_APPROVAL_PUBLIC_KEY", "SEPILENS_APPROVAL_PUBLIC_KEY")),
+		SourcePoliciesJSON:    strings.TrimSpace(FirstNonEmptyEnv("AI_SOURCE_POLICIES", "SEPILENS_SOURCE_POLICIES")),
+	}
+}
