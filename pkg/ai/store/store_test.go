@@ -13,6 +13,46 @@ import (
 	"github.com/SchemaBio/Octopus/pkg/llm"
 )
 
+func TestMigratedSepiLensProfile(t *testing.T) {
+	ctx := context.Background()
+	key, err := secure.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := secure.New(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenSQLite(filepath.Join(t.TempDir(), "legacy.db"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InitializeEncryption(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `{"BaseURL":"https://api.deepseek.com/v1","APIKey":"test-only","Model":"deepseek-flash","Protocol":"openai_responses","AllowPrivate":true}`
+	enc, err := st.seal(legacy, "tenant:id:profile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec("INSERT INTO "+st.tbl("provider_profiles")+" (tenant_id,profile_id,version,config,created_at) VALUES (?,?,?,?,?)", "tenant", "id", 1, enc, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []int{0, 1} {
+		p, err := st.GetProfile(ctx, "tenant", "id", version, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Config.BaseURL != "https://api.deepseek.com/v1" || p.Config.APIKey != "test-only" || p.Config.Model != "deepseek-flash" || p.Config.Protocol != llm.ProtocolOpenAIResponses || p.Config.AllowPrivate {
+			t.Fatalf("version %d: endpoint present=%t, key present=%t, private=%t", version, p.Config.BaseURL != "", p.Config.APIKey != "", p.Config.AllowPrivate)
+		}
+	}
+}
+
 func TestSQLStoreEncryptionRotationProfilesAndMigration(t *testing.T) {
 	ctx := context.Background()
 	key1, _ := secure.GenerateKey()

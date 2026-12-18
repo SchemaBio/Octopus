@@ -941,8 +941,25 @@ func (s *SQLStore) GetProfile(ctx context.Context, tenantID, profileID string, v
 	if err != nil {
 		return Profile{}, err
 	}
-	if err := json.Unmarshal([]byte(plain), &p.Config); err != nil {
+	// SepiLens stored untagged Go fields. Migration re-encrypts the original
+	// JSON verbatim, so accept those names only at the storage boundary.
+	var stored struct {
+		llm.ProviderConfig
+		LegacyURL     string `json:"BaseURL"`
+		LegacyKey     string `json:"APIKey"`
+		LegacyVersion string `json:"AnthropicVersion"`
+	}
+	if err := json.Unmarshal([]byte(plain), &stored); err != nil {
 		return Profile{}, err
+	}
+	p.Config = stored.ProviderConfig
+	if p.Config.BaseURL == "" && p.Config.APIKey == "" {
+		p.Config.BaseURL = stored.LegacyURL
+		p.Config.APIKey = stored.LegacyKey
+		p.Config.AnthropicVersion = stored.LegacyVersion
+	}
+	if p.Config.BaseURL == "" || p.Config.APIKey == "" {
+		return Profile{}, errors.New("incomplete stored provider profile")
 	}
 	p.Config.AllowPrivate = allowPrivate
 	return p, nil
