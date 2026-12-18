@@ -1,33 +1,16 @@
-# Go build cache and binaries
-bin/
+.git
+.github
+.gocache
+.gotmp
+.cache
+.claude
+.codex*
+.agents
+.omo
 *.exe
 *.test
 *.out
-vendor/
-
-# IDE
-.idea/
-.vscode/
-*.swp
-
-# Git
-.git/
-.gitignore
-
-# Docker
-Dockerfile*
-.dockerignore
-docker-compose*
-
-# Docs
-README.md
-docs/
-
-# Development-only Python/reference and benchmark artifacts
-parquet-query/
-scripts/resultengine_oracle/
-.gotmp/
-cmd/resultengine-bench/
-cmd/resultengine-oracle/
-internal/resultengine/testdata/
-internal/svcv4/testdata/
+go.work
+go.work.sum
+output
+deploy
